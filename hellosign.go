@@ -2,8 +2,8 @@ package hellosign
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -19,7 +19,8 @@ const (
 	baseURL string = "https://api.hellosign.com/v3/"
 )
 
-// Client contains APIKey and optional http.client
+// Client contains APIKey and optional http.client. Every call takes a
+// context, which the HTTP request is made with: cancelling it ends the call.
 type Client struct {
 	APIKey     string
 	BaseURL    string
@@ -168,13 +169,13 @@ type SignURLResponse struct {
 
 // CreateEmbeddedSignatureRequest creates a new embedded signature
 func (m *Client) CreateEmbeddedSignatureRequest(
-	embeddedRequest EmbeddedRequest) (*SignatureRequest, error) {
+	ctx context.Context, embeddedRequest EmbeddedRequest) (*SignatureRequest, error) {
 	params, writer, err := m.marshalMultipartRequest(embeddedRequest)
 	if err != nil {
 		return nil, err
 	}
 
-	response, err := m.post("signature_request/create_embedded", params, *writer)
+	response, err := m.post(ctx, "signature_request/create_embedded", params, *writer)
 	if err != nil {
 		return nil, err
 	}
@@ -183,9 +184,9 @@ func (m *Client) CreateEmbeddedSignatureRequest(
 }
 
 // GetSignatureRequest - Gets a SignatureRequest that includes the current status for each signer.
-func (m *Client) GetSignatureRequest(signatureRequestID string) (*SignatureRequest, error) {
+func (m *Client) GetSignatureRequest(ctx context.Context, signatureRequestID string) (*SignatureRequest, error) {
 	path := fmt.Sprintf("signature_request/%s", signatureRequestID)
-	response, err := m.get(path)
+	response, err := m.get(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -193,9 +194,9 @@ func (m *Client) GetSignatureRequest(signatureRequestID string) (*SignatureReque
 }
 
 // GetEmbeddedSignURL - Retrieves an embedded signing object.
-func (m *Client) GetEmbeddedSignURL(signatureRequestID string) (*SignURLResponse, error) {
+func (m *Client) GetEmbeddedSignURL(ctx context.Context, signatureRequestID string) (*SignURLResponse, error) {
 	path := fmt.Sprintf("embedded/sign_url/%s", signatureRequestID)
-	response, err := m.get(path)
+	response, err := m.get(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +210,8 @@ func (m *Client) GetEmbeddedSignURL(signatureRequestID string) (*SignURLResponse
 	return data.Embedded, nil
 }
 
-func (m *Client) SaveFile(signatureRequestID, fileType, destFilePath string) (os.FileInfo, error) {
-	resp, err := m.GetFiles(signatureRequestID, fileType)
+func (m *Client) SaveFile(ctx context.Context, signatureRequestID, fileType, destFilePath string) (os.FileInfo, error) {
+	resp, err := m.GetFiles(ctx, signatureRequestID, fileType)
 	if err != nil {
 		return nil, err
 	}
@@ -231,8 +232,8 @@ func (m *Client) SaveFile(signatureRequestID, fileType, destFilePath string) (os
 }
 
 // GetPDF - Obtain a copy of the current pdf specified by the signature_request_id parameter.
-func (m *Client) GetPDF(signatureRequestID string) ([]byte, error) {
-	resp, err := m.GetFiles(signatureRequestID, "pdf")
+func (m *Client) GetPDF(ctx context.Context, signatureRequestID string) ([]byte, error) {
+	resp, err := m.GetFiles(ctx, signatureRequestID, "pdf")
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +250,7 @@ type FileResponse struct {
 // signatureRequestID - The id of the SignatureRequest to retrieve.
 // fileType - Set to "pdf" for a single merged document or "zip" for a collection of individual documents.
 // It is up to the caller to close the response Body.
-func (m *Client) GetFiles(signatureRequestID, fileType string) (*FileResponse, error) {
+func (m *Client) GetFiles(ctx context.Context, signatureRequestID, fileType string) (*FileResponse, error) {
 	path := fmt.Sprintf("signature_request/files/%s", signatureRequestID)
 
 	var params bytes.Buffer
@@ -267,7 +268,7 @@ func (m *Client) GetFiles(signatureRequestID, fileType string) (*FileResponse, e
 	}
 	emailField.Write([]byte("false"))
 
-	response, err := m.request("GET", path, &params, *writer)
+	response, err := m.request(ctx, "GET", path, &params, *writer)
 	if err != nil {
 		return nil, err
 	}
@@ -285,9 +286,9 @@ func (m *Client) GetFiles(signatureRequestID, fileType string) (*FileResponse, e
 }
 
 // ListSignatureRequests - Lists the SignatureRequests (both inbound and outbound) that you have access to.
-func (m *Client) ListSignatureRequests() (*ListResponse, error) {
+func (m *Client) ListSignatureRequests(ctx context.Context) (*ListResponse, error) {
 	path := fmt.Sprintf("signature_request/list")
-	response, err := m.get(path)
+	response, err := m.get(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +305,7 @@ func (m *Client) ListSignatureRequests() (*ListResponse, error) {
 }
 
 // UpdateSignatureRequest - Update an email address on a signature request.
-func (m *Client) UpdateSignatureRequest(signatureRequestID string, signatureID string, email string) (*SignatureRequest, error) {
+func (m *Client) UpdateSignatureRequest(ctx context.Context, signatureRequestID string, signatureID string, email string) (*SignatureRequest, error) {
 	path := fmt.Sprintf("signature_request/update/%s", signatureRequestID)
 
 	var params bytes.Buffer
@@ -322,7 +323,7 @@ func (m *Client) UpdateSignatureRequest(signatureRequestID string, signatureID s
 	}
 	emailField.Write([]byte(email))
 
-	response, err := m.post(path, &params, *writer)
+	response, err := m.post(ctx, path, &params, *writer)
 	if err != nil {
 		return nil, err
 	}
@@ -331,10 +332,11 @@ func (m *Client) UpdateSignatureRequest(signatureRequestID string, signatureID s
 }
 
 // CancelSignatureRequest - Cancels an incomplete signature request. This action is not reversible.
-func (m *Client) CancelSignatureRequest(signatureRequestID string) (*http.Response, error) {
+// A 4xx/5xx answer is returned as an *APIError; on success the caller closes the response Body.
+func (m *Client) CancelSignatureRequest(ctx context.Context, signatureRequestID string) (*http.Response, error) {
 	path := fmt.Sprintf("signature_request/cancel/%s", signatureRequestID)
 
-	response, err := m.nakedPost(path)
+	response, err := m.nakedPost(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -343,8 +345,9 @@ func (m *Client) CancelSignatureRequest(signatureRequestID string) (*http.Respon
 }
 
 // DeleteSignatureRequest - Remove access to a completed SignatureRequest. This action is not reversible.
-func (m *Client) DeleteSignatureRequest(signatureRequestID string) (*http.Response, error) {
-	return m.nakedPost(fmt.Sprintf("signature_request/remove/%s", signatureRequestID))
+// A 4xx/5xx answer is returned as an *APIError; on success the caller closes the response Body.
+func (m *Client) DeleteSignatureRequest(ctx context.Context, signatureRequestID string) (*http.Response, error) {
+	return m.nakedPost(ctx, fmt.Sprintf("signature_request/remove/%s", signatureRequestID))
 }
 
 // Private Methods
@@ -466,28 +469,36 @@ func (m *Client) marshalMultipartRequest(
 	return &b, w, nil
 }
 
-func (m *Client) get(path string) (*http.Response, error) {
+func (m *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	endpoint := fmt.Sprintf("%s%s", m.getEndpoint(), path)
 
 	var b bytes.Buffer
-	request, _ := http.NewRequest("GET", endpoint, &b)
+	request, err := http.NewRequestWithContext(ctx, "GET", endpoint, &b)
+	if err != nil {
+		return nil, err
+	}
 	request.SetBasicAuth(m.APIKey, "")
 
 	response, err := m.getHTTPClient().Do(request)
 	if err != nil {
 		return nil, err
 	}
-
-	return response, err
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return response, nil
 }
 
-func (m *Client) post(path string, params *bytes.Buffer, w multipart.Writer) (*http.Response, error) {
-	return m.request("POST", path, params, w)
+func (m *Client) post(ctx context.Context, path string, params *bytes.Buffer, w multipart.Writer) (*http.Response, error) {
+	return m.request(ctx, "POST", path, params, w)
 }
 
-func (m *Client) request(method string, path string, params *bytes.Buffer, w multipart.Writer) (*http.Response, error) {
+func (m *Client) request(ctx context.Context, method string, path string, params *bytes.Buffer, w multipart.Writer) (*http.Response, error) {
 	endpoint := fmt.Sprintf("%s%s", m.getEndpoint(), path)
-	request, _ := http.NewRequest(method, endpoint, params)
+	request, err := http.NewRequestWithContext(ctx, method, endpoint, params)
+	if err != nil {
+		return nil, err
+	}
 	request.Header.Add("Content-Type", w.FormDataContentType())
 	request.SetBasicAuth(m.APIKey, "")
 
@@ -496,40 +507,70 @@ func (m *Client) request(method string, path string, params *bytes.Buffer, w mul
 		return nil, err
 	}
 
-	if response.StatusCode >= 400 {
-		msg := fmt.Sprintf("hellosign request failed with status %d", response.StatusCode)
-		e := &ErrorResponse{}
-		err = json.NewDecoder(response.Body).Decode(e)
-		if err != nil {
-			return nil, err
-		}
-		if e.Error != nil {
-			msg = fmt.Sprintf("%s: %s", e.Error.Name, e.Error.Message)
-		} else {
-			messages := []string{}
-			for _, w := range e.Warnings {
-				messages = append(messages, fmt.Sprintf("%s: %s", w.Name, w.Message))
-			}
-			msg = strings.Join(messages, ", ")
-		}
-
-		return response, errors.New(msg)
+	if err := responseError(response); err != nil {
+		return nil, err
 	}
-
-	return response, err
+	return response, nil
 }
 
-func (m *Client) nakedPost(path string) (*http.Response, error) {
+// APIError is the error of a call that HelloSign answered with a status of
+// 400 or more. Its message is HelloSign's error ("name: message"), or its
+// warnings when it gave no error.
+type APIError struct {
+	StatusCode int
+	Name       string // HelloSign's error_name, e.g. "deleted" or "exceeded_rate"
+	msg        string
+}
+
+func (e *APIError) Error() string {
+	return e.msg
+}
+
+// responseError gives the APIError of a response with a status of 400 or more,
+// after reading and closing its body, and nil for any other response.
+func responseError(response *http.Response) error {
+	if response.StatusCode < 400 {
+		return nil
+	}
+	defer response.Body.Close()
+	apiErr := &APIError{
+		StatusCode: response.StatusCode,
+		msg:        fmt.Sprintf("hellosign request failed with status %d", response.StatusCode),
+	}
+	e := &ErrorResponse{}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(e); err != nil {
+		return apiErr
+	}
+	if e.Error != nil {
+		apiErr.Name = e.Error.Name
+		apiErr.msg = fmt.Sprintf("%s: %s", e.Error.Name, e.Error.Message)
+	} else if len(e.Warnings) > 0 {
+		messages := []string{}
+		for _, w := range e.Warnings {
+			messages = append(messages, fmt.Sprintf("%s: %s", w.Name, w.Message))
+		}
+		apiErr.msg = strings.Join(messages, ", ")
+	}
+	return apiErr
+}
+
+func (m *Client) nakedPost(ctx context.Context, path string) (*http.Response, error) {
 	endpoint := fmt.Sprintf("%s%s", m.getEndpoint(), path)
 	var b bytes.Buffer
-	request, _ := http.NewRequest("POST", endpoint, &b)
+	request, err := http.NewRequestWithContext(ctx, "POST", endpoint, &b)
+	if err != nil {
+		return nil, err
+	}
 	request.SetBasicAuth(m.APIKey, "")
 
 	response, err := m.getHTTPClient().Do(request)
 	if err != nil {
 		return nil, err
 	}
-	return response, err
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return response, nil
 }
 
 func (m *Client) sendSignatureRequest(response *http.Response) (*SignatureRequest, error) {
