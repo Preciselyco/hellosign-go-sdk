@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -333,6 +332,7 @@ func (m *Client) UpdateSignatureRequest(ctx context.Context, signatureRequestID 
 }
 
 // CancelSignatureRequest - Cancels an incomplete signature request. This action is not reversible.
+// A 4xx/5xx answer is returned as an *APIError; on success the caller closes the response Body.
 func (m *Client) CancelSignatureRequest(ctx context.Context, signatureRequestID string) (*http.Response, error) {
 	path := fmt.Sprintf("signature_request/cancel/%s", signatureRequestID)
 
@@ -345,6 +345,7 @@ func (m *Client) CancelSignatureRequest(ctx context.Context, signatureRequestID 
 }
 
 // DeleteSignatureRequest - Remove access to a completed SignatureRequest. This action is not reversible.
+// A 4xx/5xx answer is returned as an *APIError; on success the caller closes the response Body.
 func (m *Client) DeleteSignatureRequest(ctx context.Context, signatureRequestID string) (*http.Response, error) {
 	return m.nakedPost(ctx, fmt.Sprintf("signature_request/remove/%s", signatureRequestID))
 }
@@ -482,8 +483,10 @@ func (m *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	return response, err
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return response, nil
 }
 
 func (m *Client) post(ctx context.Context, path string, params *bytes.Buffer, w multipart.Writer) (*http.Response, error) {
@@ -504,27 +507,51 @@ func (m *Client) request(ctx context.Context, method string, path string, params
 		return nil, err
 	}
 
-	if response.StatusCode >= 400 {
-		msg := fmt.Sprintf("hellosign request failed with status %d", response.StatusCode)
-		e := &ErrorResponse{}
-		err = json.NewDecoder(response.Body).Decode(e)
-		if err != nil {
-			return nil, err
-		}
-		if e.Error != nil {
-			msg = fmt.Sprintf("%s: %s", e.Error.Name, e.Error.Message)
-		} else {
-			messages := []string{}
-			for _, w := range e.Warnings {
-				messages = append(messages, fmt.Sprintf("%s: %s", w.Name, w.Message))
-			}
-			msg = strings.Join(messages, ", ")
-		}
-
-		return response, errors.New(msg)
+	if err := responseError(response); err != nil {
+		return nil, err
 	}
+	return response, nil
+}
 
-	return response, err
+// APIError is the error of a call that HelloSign answered with a status of
+// 400 or more. Its message is HelloSign's error ("name: message"), or its
+// warnings when it gave no error.
+type APIError struct {
+	StatusCode int
+	Name       string // HelloSign's error_name, e.g. "deleted" or "exceeded_rate"
+	msg        string
+}
+
+func (e *APIError) Error() string {
+	return e.msg
+}
+
+// responseError gives the APIError of a response with a status of 400 or more,
+// after reading and closing its body, and nil for any other response.
+func responseError(response *http.Response) error {
+	if response.StatusCode < 400 {
+		return nil
+	}
+	defer response.Body.Close()
+	apiErr := &APIError{
+		StatusCode: response.StatusCode,
+		msg:        fmt.Sprintf("hellosign request failed with status %d", response.StatusCode),
+	}
+	e := &ErrorResponse{}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(e); err != nil {
+		return apiErr
+	}
+	if e.Error != nil {
+		apiErr.Name = e.Error.Name
+		apiErr.msg = fmt.Sprintf("%s: %s", e.Error.Name, e.Error.Message)
+	} else if len(e.Warnings) > 0 {
+		messages := []string{}
+		for _, w := range e.Warnings {
+			messages = append(messages, fmt.Sprintf("%s: %s", w.Name, w.Message))
+		}
+		apiErr.msg = strings.Join(messages, ", ")
+	}
+	return apiErr
 }
 
 func (m *Client) nakedPost(ctx context.Context, path string) (*http.Response, error) {
@@ -540,7 +567,10 @@ func (m *Client) nakedPost(ctx context.Context, path string) (*http.Response, er
 	if err != nil {
 		return nil, err
 	}
-	return response, err
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return response, nil
 }
 
 func (m *Client) sendSignatureRequest(response *http.Response) (*SignatureRequest, error) {

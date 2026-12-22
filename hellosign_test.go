@@ -364,3 +364,45 @@ func TestCallsUseTheContext(t *testing.T) {
 	assert.Equal(t, "id", res.SignatureRequestID)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&calls))
 }
+
+func TestFailedCallsReturnAPIError(t *testing.T) {
+	tts := []struct {
+		name    string
+		status  int
+		body    string
+		errName string
+		message string
+	}{
+		{"deleted", http.StatusGone, `{"error":{"error_msg":"This resource has been deleted","error_name":"deleted"}}`, "deleted", "deleted: This resource has been deleted"},
+		{"rate limited", http.StatusTooManyRequests, `{"error":{"error_msg":"Rate limit exceeded","error_name":"exceeded_rate"}}`, "exceeded_rate", "exceeded_rate: Rate limit exceeded"},
+		{"no JSON body", http.StatusBadGateway, `<html>Bad Gateway</html>`, "", "hellosign request failed with status 502"},
+	}
+	for _, tt := range tts {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			client := Client{APIKey: "key", BaseURL: server.URL + "/"}
+
+			calls := []func() error{
+				func() error { _, err := client.GetSignatureRequest(context.Background(), "id"); return err },
+				func() error { _, err := client.GetEmbeddedSignURL(context.Background(), "id"); return err },
+				func() error { _, err := client.ListSignatureRequests(context.Background()); return err },
+				func() error { _, err := client.GetFiles(context.Background(), "id", "pdf"); return err },
+				func() error { _, err := client.CancelSignatureRequest(context.Background(), "id"); return err },
+				func() error { _, err := client.DeleteSignatureRequest(context.Background(), "id"); return err },
+			}
+			for _, call := range calls {
+				err := call()
+				var apiErr *APIError
+				if assert.True(t, errors.As(err, &apiErr), err) {
+					assert.Equal(t, tt.status, apiErr.StatusCode)
+					assert.Equal(t, tt.errName, apiErr.Name)
+					assert.Equal(t, tt.message, apiErr.Error())
+				}
+			}
+		})
+	}
+}
