@@ -18,6 +18,9 @@ go get github.com/jheth/hellosign-go-sdk
 
 ```go
 client := hellosign.Client{APIKey: "ACCOUNT API KEY"}
+
+// Every call takes a context.Context first (import "context").
+ctx := context.Background()
 ```
 
 ### Embedded Signature Request
@@ -39,7 +42,7 @@ request := hellosign.EmbeddedRequest{
   },
 }
 
-response, err := client.CreateEmbeddedSignatureRequest(request)
+response, err := client.CreateEmbeddedSignatureRequest(ctx, request)
 if err != nil {
   log.Fatal(err)
 }
@@ -68,7 +71,7 @@ request := hellosign.EmbeddedRequest{
   },
 }
 
-response, err := client.CreateEmbeddedSignatureRequest(request)
+response, err := client.CreateEmbeddedSignatureRequest(ctx, request)
 if err != nil {
   log.Fatal(err)
 }
@@ -141,7 +144,7 @@ request := hellosign.EmbeddedRequest{
   },
 }
 
-response, err := client.CreateEmbeddedSignatureRequest(request)
+response, err := client.CreateEmbeddedSignatureRequest(ctx, request)
 if err != nil {
   log.Fatal(err)
 }
@@ -153,7 +156,7 @@ fmt.Println(response.SignatureRequestID)
 
 ```go
 // uses SignatureRequestID
-res, err := client.GetSignatureRequest("6d7ad140141a7fe6874fec55931c363e0301c353")
+res, err := client.GetSignatureRequest(ctx, "6d7ad140141a7fe6874fec55931c363e0301c353")
 
 // res is SignatureRequest type
 res.SignatureRequestID
@@ -164,7 +167,7 @@ res.Signatures
 
 ```go
 // uses SignerID
-res, err := client.GetEmbeddedSignURL("deaf86bfb33764d9a215a07cc060122d")
+res, err := client.GetEmbeddedSignURL(ctx, "deaf86bfb33764d9a215a07cc060122d")
 
 res.SignURL =>  "https://app.hellosign.com/editor/embeddedSign?signature_id=deaf86bfb33764d9a215a07cc060122d&token=TOKEN"
 ```
@@ -173,26 +176,38 @@ res.SignURL =>  "https://app.hellosign.com/editor/embeddedSign?signature_id=deaf
 
 ```go
 // uses SignatureRequestID
-fileInfo, err := client.GetPDF("6d7ad140141a7fe6874fec55931c363e0301c353", "/tmp/download.pdf")
+pdf, err := client.GetPDF(ctx, "6d7ad140141a7fe6874fec55931c363e0301c353")
 
-fileInfo.Size() => 98781
-fileInfo.Name() => "download.pdf"
+len(pdf) => 98781
 ```
 
-### Get Files
+### Save File
 
 ```go
-// uses SignatureRequestID
-fileInfo, err := client.GetFiles("6d7ad140141a7fe6874fec55931c363e0301c353", "zip",  "/tmp/download.zip")
+// uses SignatureRequestID, a file type ("pdf" or "zip") and a destination path
+fileInfo, err := client.SaveFile(ctx, "6d7ad140141a7fe6874fec55931c363e0301c353", "zip", "/tmp/download.zip")
 
 fileInfo.Size() => 98781
 fileInfo.Name() => "download.zip"
 ```
 
+### Get Files
+
+```go
+// uses SignatureRequestID and a file type ("pdf" or "zip")
+res, err := client.GetFiles(ctx, "6d7ad140141a7fe6874fec55931c363e0301c353", "zip")
+if err != nil {
+  return err
+}
+defer res.Body.Close() // the caller closes the Body
+
+res.Length => 98781 // -1 when the server doesn't report it
+```
+
 ### List Signature Requests
 
 ```go
-res, err := client.ListSignatureRequests()
+res, err := client.ListSignatureRequests(ctx)
 
 res.ListInfo.NumPages => 1
 res.ListInfo.Page => 1
@@ -206,6 +221,7 @@ len(res.SignatureRequests) => 19
 
 ```go
 res, err := client.UpdateSignatureRequest(
+  ctx,
   "9040be434b1301e31019b3dad895ed580f8ca890", // SignatureRequestID
   "deaf86bfb33764d9a215a07cc060122d", // SignatureID
   "joe@hello.com", // New Email
@@ -219,7 +235,7 @@ res.Signatures[0].SignerEmailAddress => "joe@hello.com"
 
 ```go
 // uses SignatureRequestID
-res, err := client.CancelSignatureRequest("5c002b65dfefab79795a521bef312c45914cc48d")
+res, err := client.CancelSignatureRequest(ctx, "5c002b65dfefab79795a521bef312c45914cc48d")
 
 // res is *http.Response
 res.StatusCode => 200
